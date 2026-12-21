@@ -10,6 +10,7 @@ import {
   Profile,
 } from "@/lib/types";
 import { LogbookRepository } from "@/lib/repositories/types";
+import { InvalidSessionError, isInvalidSessionError } from "@/lib/supabase/session";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -48,18 +49,31 @@ function isColumns(value: unknown): value is LogColumn[] {
 }
 
 export class SupabaseRepository implements LogbookRepository {
-  constructor(
-    private readonly client: SupabaseClient,
-    private readonly userId: string,
-  ) {}
+  constructor(private readonly client: SupabaseClient) {}
+
+  private async getActiveUserId(): Promise<string> {
+    const { data, error } = await this.client.auth.getUser();
+    if (error) {
+      if (isInvalidSessionError(error)) throw new InvalidSessionError();
+      throw new Error(`Gagal memverifikasi sesi Supabase: ${error.message}`);
+    }
+    if (!data.user) throw new InvalidSessionError();
+    return data.user.id;
+  }
+
+  private repositoryError(message: string, error: { code?: string; message: string; details?: string | null; hint?: string | null }, table: string) {
+    if (isInvalidSessionError(error, table)) return new InvalidSessionError();
+    return new Error(`${message}: ${error.message}`);
+  }
 
   async getEntries(): Promise<LogEntry[]> {
+    const userId = await this.getActiveUserId();
     const { data, error } = await this.client
       .from("logbook_entries")
       .select("id, entry_date, week_number, activity, output, obstacles, category, created_at, updated_at")
-      .eq("user_id", this.userId)
+      .eq("user_id", userId)
       .order("entry_date", { ascending: false });
-    if (error) throw new Error(`Gagal memuat catatan cloud: ${error.message}`);
+    if (error) throw this.repositoryError("Gagal memuat catatan cloud", error, "logbook_entries");
 
     return (data ?? []).map((row) => ({
       id: row.id,
@@ -75,9 +89,10 @@ export class SupabaseRepository implements LogbookRepository {
   }
 
   async upsertEntry(entry: LogEntry, weekNumber: number) {
+    const userId = await this.getActiveUserId();
     const { error } = await this.client.from("logbook_entries").upsert({
       id: entry.id,
-      user_id: this.userId,
+      user_id: userId,
       entry_date: entry.date,
       week_number: weekNumber,
       activity: entry.activity,
@@ -87,10 +102,11 @@ export class SupabaseRepository implements LogbookRepository {
       created_at: entry.createdAt,
       updated_at: entry.updatedAt ?? entry.createdAt,
     }, { onConflict: "id" });
-    if (error) throw new Error(`Gagal menyimpan catatan ke cloud: ${error.message}`);
+    if (error) throw this.repositoryError("Gagal menyimpan catatan ke cloud", error, "logbook_entries");
   }
 
   async updateEntryWithRevision(entry: LogEntry, weekNumber: number): Promise<EntryRevision | null> {
+    await this.getActiveUserId();
     const { data, error } = await this.client.rpc("update_logbook_entry_with_revision", {
       p_entry_id: entry.id,
       p_entry_date: entry.date,
@@ -100,7 +116,7 @@ export class SupabaseRepository implements LogbookRepository {
       p_obstacles: entry.obstacles,
       p_category: entry.category,
     });
-    if (error) throw new Error(`Gagal memperbarui catatan cloud: ${error.message}`);
+    if (error) throw this.repositoryError("Gagal memperbarui catatan cloud", error, "logbook_entry_revisions");
     const result: unknown = data;
     if (!isRecord(result) || typeof result.changed !== "boolean") {
       throw new Error("Respons pembaruan catatan dari Supabase tidak valid.");
@@ -123,21 +139,23 @@ export class SupabaseRepository implements LogbookRepository {
   }
 
   async deleteEntry(entryId: string) {
+    const userId = await this.getActiveUserId();
     const { error } = await this.client
       .from("logbook_entries")
       .delete()
       .eq("id", entryId)
-      .eq("user_id", this.userId);
-    if (error) throw new Error(`Gagal menghapus catatan cloud: ${error.message}`);
+      .eq("user_id", userId);
+    if (error) throw this.repositoryError("Gagal menghapus catatan cloud", error, "logbook_entries");
   }
 
   async getRevisions(): Promise<EntryRevision[]> {
+    const userId = await this.getActiveUserId();
     const { data, error } = await this.client
       .from("logbook_entry_revisions")
       .select("id, entry_id, changed_fields, changes, changed_at")
-      .eq("user_id", this.userId)
+      .eq("user_id", userId)
       .order("changed_at", { ascending: false });
-    if (error) throw new Error(`Gagal memuat riwayat revisi: ${error.message}`);
+    if (error) throw this.repositoryError("Gagal memuat riwayat revisi", error, "logbook_entry_revisions");
 
     return (data ?? []).map((row) => ({
       id: row.id,
@@ -149,24 +167,26 @@ export class SupabaseRepository implements LogbookRepository {
   }
 
   async upsertRevision(revision: EntryRevision) {
+    const userId = await this.getActiveUserId();
     const { error } = await this.client.from("logbook_entry_revisions").upsert({
       id: revision.id,
       entry_id: revision.entryId,
-      user_id: this.userId,
+      user_id: userId,
       changed_fields: revision.changedFields,
       changes: revision.changes,
       changed_at: revision.changedAt,
     }, { onConflict: "id" });
-    if (error) throw new Error(`Gagal mengunggah riwayat revisi: ${error.message}`);
+    if (error) throw this.repositoryError("Gagal mengunggah riwayat revisi", error, "logbook_entry_revisions");
   }
 
   async getProfile(): Promise<Profile> {
+    const userId = await this.getActiveUserId();
     const { data, error } = await this.client
       .from("profiles")
       .select("full_name, nim, program_studi, company_name, field_supervisor, academic_supervisor, start_date, end_date")
-      .eq("id", this.userId)
+      .eq("id", userId)
       .maybeSingle();
-    if (error) throw new Error(`Gagal memuat profil cloud: ${error.message}`);
+    if (error) throw this.repositoryError("Gagal memuat profil cloud", error, "profiles");
     if (!data) return initialProfile;
     return {
       name: data.full_name ?? "",
@@ -181,8 +201,9 @@ export class SupabaseRepository implements LogbookRepository {
   }
 
   async upsertProfile(profile: Profile) {
+    const userId = await this.getActiveUserId();
     const { error } = await this.client.from("profiles").upsert({
-      id: this.userId,
+      id: userId,
       full_name: profile.name,
       nim: profile.nim,
       program_studi: profile.program,
@@ -193,16 +214,17 @@ export class SupabaseRepository implements LogbookRepository {
       end_date: profile.endDate || null,
       updated_at: new Date().toISOString(),
     }, { onConflict: "id" });
-    if (error) throw new Error(`Gagal menyimpan profil ke cloud: ${error.message}`);
+    if (error) throw this.repositoryError("Gagal menyimpan profil ke cloud", error, "profiles");
   }
 
   async getColumns(): Promise<LogColumn[]> {
+    const userId = await this.getActiveUserId();
     const { data, error } = await this.client
       .from("templates")
       .select("columns_config")
-      .eq("id", this.userId)
+      .eq("id", userId)
       .maybeSingle();
-    if (error) throw new Error(`Gagal memuat pengaturan template: ${error.message}`);
+    if (error) throw this.repositoryError("Gagal memuat pengaturan template", error, "templates");
     if (!data) return initialColumns;
     if (!isColumns(data.columns_config)) {
       throw new Error("Konfigurasi kolom cloud memiliki format yang tidak valid.");
@@ -211,13 +233,14 @@ export class SupabaseRepository implements LogbookRepository {
   }
 
   async upsertColumns(columns: LogColumn[]) {
+    const userId = await this.getActiveUserId();
     const { error } = await this.client.from("templates").upsert({
-      id: this.userId,
-      user_id: this.userId,
+      id: userId,
+      user_id: userId,
       name: "Pengaturan kolom LogKP",
       columns_config: columns,
       updated_at: new Date().toISOString(),
     }, { onConflict: "id" });
-    if (error) throw new Error(`Gagal menyimpan pengaturan template: ${error.message}`);
+    if (error) throw this.repositoryError("Gagal menyimpan pengaturan template", error, "templates");
   }
 }

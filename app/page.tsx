@@ -25,13 +25,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import * as XLSX from "xlsx";
 import { buildEntryDiff } from "@/lib/entry-diff";
 import { LocalStorageRepository } from "@/lib/repositories/local-storage";
 import { LocalDraftSnapshot } from "@/lib/repositories/types";
 import { SupabaseRepository } from "@/lib/repositories/supabase";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
+import { handleInvalidSession, INVALID_SESSION_MESSAGE, isInvalidSessionError } from "@/lib/supabase/session";
 import { EditableEntryValues, EntryField, EntryRevision, initialColumns, initialProfile, LogColumn, LogEntry, Profile } from "@/lib/types";
 import type { User } from "@supabase/supabase-js";
 
@@ -110,6 +111,28 @@ export default function Home() {
   const [draftUploading, setDraftUploading] = useState(false);
   const isCloudSynced = Boolean(authUser && cloudOwnerId === authUser.id);
   const syncLabel = isCloudSynced ? "CLOUD_SYNC" : authUser ? (cloudError ? "CLOUD_ERROR" : "SYNCING") : "LOCAL_ONLY";
+
+  const invalidateSession = useCallback(async (client: NonNullable<ReturnType<typeof createBrowserSupabaseClient>>) => {
+    await handleInvalidSession(client);
+    setAuthUser(null);
+    setCloudOwnerId(null);
+    setCloudMode(false);
+    setCloudError("");
+    setLocalDraft(null);
+    setAuthMode("login");
+    setDialog("auth");
+    setAuthReady(true);
+    setNotice(INVALID_SESSION_MESSAGE);
+  }, []);
+
+  const recoverInvalidSession = useCallback(async (
+    error: unknown,
+    client: NonNullable<ReturnType<typeof createBrowserSupabaseClient>> | null = supabaseClient,
+  ) => {
+    if (!isInvalidSessionError(error)) return false;
+    if (client) await invalidateSession(client);
+    return true;
+  }, [invalidateSession, supabaseClient]);
 
   useEffect(() => {
     let active = true;
@@ -190,12 +213,32 @@ export default function Home() {
       setAuthUser(session?.user ?? null);
       setCloudError("");
     });
-    void client.auth.getSession().then(({ data, error }) => {
+    void (async () => {
+      const { data: sessionData, error: sessionError } = await client.auth.getSession();
       if (!active) return;
-      if (error) throw error;
-      setAuthUser(data.session?.user ?? null);
+      if (sessionError) {
+        console.error("Gagal membaca sesi Supabase.", sessionError);
+        await invalidateSession(client);
+        return;
+      }
+
+      if (!sessionData.session) {
+        setAuthUser(null);
+        setAuthReady(true);
+        return;
+      }
+
+      const { data: userData, error: userError } = await client.auth.getUser();
+      if (!active) return;
+      if (userError || !userData.user) {
+        if (userError) console.error("Sesi Supabase tidak dapat divalidasi.", userError);
+        await invalidateSession(client);
+        return;
+      }
+
+      setAuthUser(userData.user);
       setAuthReady(true);
-    }).catch((error: unknown) => {
+    })().catch(async (error: unknown) => {
       if (!active) return;
       console.error("Gagal memeriksa sesi Supabase.", error);
       setCloudError(error instanceof Error ? error.message : "Sesi cloud tidak dapat diperiksa.");
@@ -206,7 +249,7 @@ export default function Home() {
       active = false;
       subscription.unsubscribe();
     };
-  }, []);
+  }, [invalidateSession]);
 
   const authUserId = authUser?.id ?? null;
 
@@ -241,7 +284,7 @@ export default function Home() {
     setCloudMode(true);
     setCloudOwnerId(null);
     setCloudError("");
-    const repository = new SupabaseRepository(supabaseClient, authUserId);
+    const repository = new SupabaseRepository(supabaseClient);
     void (async () => {
       const draft = await localRepository.getDraftSnapshot();
       const [cloudEntries, cloudRevisions, cloudProfile, cloudColumns] = await Promise.all([
@@ -257,23 +300,25 @@ export default function Home() {
       setProfile(cloudProfile);
       setColumns(cloudColumns);
       setCloudOwnerId(authUserId);
-    })().catch((error: unknown) => {
+    })().catch(async (error: unknown) => {
       if (!active) return;
       console.error("Gagal menyinkronkan data LogKP dari Supabase.", error);
+      if (await recoverInvalidSession(error, supabaseClient)) return;
       setCloudError(error instanceof Error ? error.message : "Data cloud tidak dapat dimuat.");
       setNotice("Sinkronisasi gagal. Data lokal tetap tersedia; periksa koneksi atau konfigurasi Supabase.");
     });
 
     return () => { active = false; };
-  }, [authReady, authUserId, hydrated, supabaseClient]);
+  }, [authReady, authUserId, hydrated, recoverInvalidSession, supabaseClient]);
 
   useEffect(() => {
     if (!isCloudSynced || !authUserId || !supabaseClient) return;
     let active = true;
     const timer = window.setTimeout(() => {
-      void new SupabaseRepository(supabaseClient, authUserId).upsertColumns(columns).catch((error: unknown) => {
+      void new SupabaseRepository(supabaseClient).upsertColumns(columns).catch(async (error: unknown) => {
         if (!active) return;
         console.error("Gagal menyimpan konfigurasi template di Supabase.", error);
+        if (await recoverInvalidSession(error, supabaseClient)) return;
         setNotice(error instanceof Error ? error.message : "Gagal menyimpan konfigurasi template ke cloud.");
       });
     }, 350);
@@ -281,7 +326,7 @@ export default function Home() {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [authUserId, columns, isCloudSynced, supabaseClient]);
+  }, [authUserId, columns, isCloudSynced, recoverInvalidSession, supabaseClient]);
 
   const filteredEntries = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("id");
@@ -319,7 +364,7 @@ export default function Home() {
     if (!supabaseClient || !isCloudSynced) {
       throw new Error("Akun sedang disinkronkan. Tunggu hingga status CLOUD_SYNC sebelum menyimpan.");
     }
-    return new SupabaseRepository(supabaseClient, authUser.id);
+    return new SupabaseRepository(supabaseClient);
   }
 
   function getEntryWeek(date: string, entryList: LogEntry[] = entries, currentProfile: Profile = profile) {
@@ -346,6 +391,7 @@ export default function Home() {
     try {
       await getActiveRepository().upsertEntry(entry, weekNumber);
     } catch (error) {
+      if (await recoverInvalidSession(error)) return;
       console.error("Gagal menyimpan catatan LogKP.", error);
       setNotice(error instanceof Error ? error.message : "Catatan gagal disimpan.");
       return;
@@ -389,6 +435,7 @@ export default function Home() {
         weekNumber,
       );
     } catch (error) {
+      if (await recoverInvalidSession(error)) return;
       console.error("Gagal memperbarui catatan LogKP.", error);
       setNotice(error instanceof Error ? error.message : "Perubahan catatan gagal disimpan.");
       return;
@@ -428,6 +475,7 @@ export default function Home() {
     try {
       await getActiveRepository().upsertProfile(updatedProfile);
     } catch (error) {
+      if (await recoverInvalidSession(error)) return;
       console.error("Gagal menyimpan profil LogKP.", error);
       setNotice(error instanceof Error ? error.message : "Profil gagal disimpan.");
       return;
@@ -444,6 +492,7 @@ export default function Home() {
       setRevisions((current) => current.filter((revision) => revision.entryId !== entryId));
       setNotice(authUser ? "Catatan dihapus dari akun cloud." : "Catatan dihapus.");
     } catch (error) {
+      if (await recoverInvalidSession(error)) return;
       console.error("Gagal menghapus catatan LogKP.", error);
       setNotice(error instanceof Error ? error.message : "Catatan gagal dihapus.");
     }
@@ -493,6 +542,7 @@ export default function Home() {
       if (error) throw error;
       setNotice("Logout berhasil. Data lokal dipulihkan.");
     } catch (error) {
+      if (await recoverInvalidSession(error)) return;
       console.error("Gagal logout dari Supabase.", error);
       setNotice(error instanceof Error ? `Logout gagal: ${error.message}` : "Logout gagal.");
     }
@@ -501,7 +551,7 @@ export default function Home() {
   async function uploadLocalDraft() {
     if (!localDraft || !authUser || !supabaseClient || !isCloudSynced) return;
     setDraftUploading(true);
-    const repository = new SupabaseRepository(supabaseClient, authUser.id);
+    const repository = new SupabaseRepository(supabaseClient);
     try {
       const cloudProfileBeforeUpload = await repository.getProfile();
       const sortedEntries = [...localDraft.entries].sort((a, b) => a.date.localeCompare(b.date));
@@ -541,6 +591,7 @@ export default function Home() {
       setLocalDraft(null);
       setNotice(`Draft lokal berhasil diunggah (${localDraft.entries.length} catatan).`);
     } catch (error) {
+      if (await recoverInvalidSession(error, supabaseClient)) return;
       console.error("Gagal mengunggah draft lokal ke Supabase.", error);
       setNotice(error instanceof Error ? error.message : "Draft lokal gagal diunggah.");
     } finally {
