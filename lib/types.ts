@@ -7,6 +7,7 @@ export type LogEntry = {
   category: string;
   createdAt: string;
   updatedAt?: string;
+  weekNumber?: number;
 };
 
 export type EntryField = "date" | "activity" | "output" | "obstacles" | "category";

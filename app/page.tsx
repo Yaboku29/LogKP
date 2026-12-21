@@ -28,7 +28,12 @@ import {
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import * as XLSX from "xlsx";
 import { buildEntryDiff } from "@/lib/entry-diff";
+import { LocalStorageRepository } from "@/lib/repositories/local-storage";
+import { LocalDraftSnapshot } from "@/lib/repositories/types";
+import { SupabaseRepository } from "@/lib/repositories/supabase";
+import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import { EditableEntryValues, EntryField, EntryRevision, initialColumns, initialProfile, LogColumn, LogEntry, Profile } from "@/lib/types";
+import type { User } from "@supabase/supabase-js";
 
 const entriesKey = "logkp.entries.v1";
 const revisionsKey = "logkp.revisions.v1";
@@ -75,6 +80,8 @@ const sampleEntries: LogEntry[] = [
   },
 ];
 
+const localRepository = new LocalStorageRepository(sampleEntries);
+
 const formatDate = (date: string, options?: Intl.DateTimeFormatOptions) =>
   new Intl.DateTimeFormat("id-ID", options ?? { day: "numeric", month: "short", year: "numeric" }).format(
     new Date(`${date}T00:00:00`),
@@ -117,12 +124,24 @@ export default function Home() {
   const [hydrated, setHydrated] = useState(false);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("Semua kategori");
-  const [dialog, setDialog] = useState<"entry" | "edit" | "profile" | "template" | "revisions" | null>(null);
+  const [dialog, setDialog] = useState<"entry" | "edit" | "profile" | "template" | "revisions" | "auth" | null>(null);
   const [editingEntry, setEditingEntry] = useState<LogEntry | null>(null);
   const [revisionEntryId, setRevisionEntryId] = useState<string | null>(null);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [notice, setNotice] = useState("");
   const [darkMode, setDarkMode] = useState(false);
+  const [supabaseClient, setSupabaseClient] = useState<ReturnType<typeof createBrowserSupabaseClient>>(null);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudMode, setCloudMode] = useState(false);
+  const [cloudOwnerId, setCloudOwnerId] = useState<string | null>(null);
+  const [cloudError, setCloudError] = useState("");
+  const [localDraft, setLocalDraft] = useState<LocalDraftSnapshot | null>(null);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [draftUploading, setDraftUploading] = useState(false);
+  const isCloudSynced = Boolean(authUser && cloudOwnerId === authUser.id);
+  const syncLabel = isCloudSynced ? "CLOUD_SYNC" : authUser ? (cloudError ? "CLOUD_ERROR" : "SYNCING") : "LOCAL_ONLY";
 
   useEffect(() => {
     try {
@@ -147,19 +166,19 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || cloudMode) return;
     localStorage.setItem(logbookDataKey, JSON.stringify({ entries, revisions }));
-  }, [entries, revisions, hydrated]);
+  }, [entries, revisions, hydrated, cloudMode]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || cloudMode) return;
     localStorage.setItem(profileKey, JSON.stringify(profile));
-  }, [profile, hydrated]);
+  }, [profile, hydrated, cloudMode]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || cloudMode) return;
     localStorage.setItem(columnsKey, JSON.stringify(columns));
-  }, [columns, hydrated]);
+  }, [columns, hydrated, cloudMode]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -178,6 +197,112 @@ export default function Home() {
       console.error("Gagal mendaftarkan service worker LogKP.", error);
     });
   }, []);
+
+  useEffect(() => {
+    const client = createBrowserSupabaseClient();
+    setSupabaseClient(client);
+    if (!client) {
+      setAuthReady(true);
+      return;
+    }
+
+    let active = true;
+    const { data: { subscription } } = client.auth.onAuthStateChange((_event, session) => {
+      setAuthUser(session?.user ?? null);
+      setCloudError("");
+    });
+    void client.auth.getSession().then(({ data, error }) => {
+      if (!active) return;
+      if (error) throw error;
+      setAuthUser(data.session?.user ?? null);
+      setAuthReady(true);
+    }).catch((error: unknown) => {
+      if (!active) return;
+      console.error("Gagal memeriksa sesi Supabase.", error);
+      setCloudError(error instanceof Error ? error.message : "Sesi cloud tidak dapat diperiksa.");
+      setAuthReady(true);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const authUserId = authUser?.id ?? null;
+
+  useEffect(() => {
+    if (!hydrated || !authReady) return;
+    let active = true;
+
+    if (!authUserId || !supabaseClient) {
+      setCloudOwnerId(null);
+      setLocalDraft(null);
+      void Promise.all([
+        localRepository.getEntries(),
+        localRepository.getRevisions(),
+        localRepository.getProfile(),
+        localRepository.getColumns(),
+      ]).then(([localEntries, localRevisions, localProfile, localColumns]) => {
+        if (!active) return;
+        setEntries(localEntries);
+        setRevisions(localRevisions);
+        setProfile(localProfile);
+        setColumns(localColumns);
+        setCloudMode(false);
+      }).catch((error: unknown) => {
+        if (!active) return;
+        console.error("Gagal memulihkan data lokal LogKP.", error);
+        setNotice("Data lokal tidak dapat dimuat. Periksa penyimpanan browser.");
+        setCloudMode(false);
+      });
+      return () => { active = false; };
+    }
+
+    setCloudMode(true);
+    setCloudOwnerId(null);
+    setCloudError("");
+    const repository = new SupabaseRepository(supabaseClient, authUserId);
+    void (async () => {
+      const draft = await localRepository.getDraftSnapshot();
+      const [cloudEntries, cloudRevisions, cloudProfile, cloudColumns] = await Promise.all([
+        repository.getEntries(),
+        repository.getRevisions(),
+        repository.getProfile(),
+        repository.getColumns(),
+      ]);
+      if (!active) return;
+      setLocalDraft(draft);
+      setEntries(cloudEntries);
+      setRevisions(cloudRevisions);
+      setProfile(cloudProfile);
+      setColumns(cloudColumns);
+      setCloudOwnerId(authUserId);
+    })().catch((error: unknown) => {
+      if (!active) return;
+      console.error("Gagal menyinkronkan data LogKP dari Supabase.", error);
+      setCloudError(error instanceof Error ? error.message : "Data cloud tidak dapat dimuat.");
+      setNotice("Sinkronisasi gagal. Data lokal tetap tersedia; periksa koneksi atau konfigurasi Supabase.");
+    });
+
+    return () => { active = false; };
+  }, [authReady, authUserId, hydrated, supabaseClient]);
+
+  useEffect(() => {
+    if (!isCloudSynced || !authUserId || !supabaseClient) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void new SupabaseRepository(supabaseClient, authUserId).upsertColumns(columns).catch((error: unknown) => {
+        if (!active) return;
+        console.error("Gagal menyimpan konfigurasi template di Supabase.", error);
+        setNotice(error instanceof Error ? error.message : "Gagal menyimpan konfigurasi template ke cloud.");
+      });
+    }, 350);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [authUserId, columns, isCloudSynced, supabaseClient]);
 
   const filteredEntries = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("id");
@@ -210,7 +335,20 @@ export default function Home() {
   );
   const revisionEntry = revisionEntryId ? entries.find((entry) => entry.id === revisionEntryId) : undefined;
 
-  function addEntry(event: FormEvent<HTMLFormElement>) {
+  function getActiveRepository() {
+    if (!authUser) return localRepository;
+    if (!supabaseClient || !isCloudSynced) {
+      throw new Error("Akun sedang disinkronkan. Tunggu hingga status CLOUD_SYNC sebelum menyimpan.");
+    }
+    return new SupabaseRepository(supabaseClient, authUser.id);
+  }
+
+  function getEntryWeek(date: string, entryList: LogEntry[] = entries, currentProfile: Profile = profile) {
+    const firstDate = [...entryList].sort((a, b) => a.date.localeCompare(b.date))[0]?.date ?? date;
+    return getWeekNumber(date, currentProfile.startDate, firstDate);
+  }
+
+  async function addEntry(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
     const createdAt = new Date().toISOString();
@@ -225,12 +363,20 @@ export default function Home() {
       updatedAt: createdAt,
     };
     if (!entry.activity || !entry.output) return;
+    const weekNumber = getEntryWeek(entry.date);
+    try {
+      await getActiveRepository().upsertEntry(entry, weekNumber);
+    } catch (error) {
+      console.error("Gagal menyimpan catatan LogKP.", error);
+      setNotice(error instanceof Error ? error.message : "Catatan gagal disimpan.");
+      return;
+    }
     setEntries((current) => [...current, entry]);
     setDialog(null);
-    setNotice("Catatan berhasil disimpan.");
+    setNotice(authUser ? "Catatan tersimpan dan tersinkron ke cloud." : "Catatan berhasil disimpan.");
   }
 
-  function editEntry(event: FormEvent<HTMLFormElement>) {
+  async function editEntry(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!editingEntry) return;
 
@@ -252,26 +398,45 @@ export default function Home() {
       return;
     }
 
+    const updatedWeekEntries = entries
+      .filter((entry) => entry.id !== editingEntry.id)
+      .concat({ ...editingEntry, ...values });
+    const weekNumber = getEntryWeek(values.date, updatedWeekEntries);
     const changedAt = new Date().toISOString();
-    const updatedEntry: LogEntry = { ...editingEntry, ...values, updatedAt: changedAt };
-    const revision: EntryRevision = {
-      id: crypto.randomUUID(),
-      entryId: editingEntry.id,
-      changedFields: diff.changedFields,
-      changes: diff.changes,
-      changedAt,
+    let revision: EntryRevision | null;
+    try {
+      revision = await getActiveRepository().updateEntryWithRevision(
+        { ...editingEntry, ...values, updatedAt: changedAt },
+        weekNumber,
+      );
+    } catch (error) {
+      console.error("Gagal memperbarui catatan LogKP.", error);
+      setNotice(error instanceof Error ? error.message : "Perubahan catatan gagal disimpan.");
+      return;
+    }
+    if (!revision) {
+      setDialog(null);
+      setEditingEntry(null);
+      setNotice("Catatan sudah sesuai; tidak ada revisi baru.");
+      return;
+    }
+    const updatedEntry: LogEntry = {
+      ...editingEntry,
+      ...values,
+      weekNumber,
+      updatedAt: revision.changedAt,
     };
     setEntries((current) => current.map((entry) => entry.id === editingEntry.id ? updatedEntry : entry));
     setRevisions((current) => [...current, revision]);
     setDialog(null);
     setEditingEntry(null);
-    setNotice("Catatan diperbarui dan revisi dicatat.");
+    setNotice(authUser ? "Catatan dan riwayat revisi tersimpan di cloud." : "Catatan diperbarui dan revisi dicatat.");
   }
 
-  function saveProfile(event: FormEvent<HTMLFormElement>) {
+  async function saveProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
-    setProfile({
+    const updatedProfile: Profile = {
       name: String(formData.get("name")).trim(),
       nim: String(formData.get("nim")).trim(),
       program: String(formData.get("program")).trim(),
@@ -280,9 +445,128 @@ export default function Home() {
       academicSupervisor: String(formData.get("academicSupervisor")).trim(),
       startDate: String(formData.get("startDate")),
       endDate: String(formData.get("endDate")),
-    });
+    };
+    try {
+      await getActiveRepository().upsertProfile(updatedProfile);
+    } catch (error) {
+      console.error("Gagal menyimpan profil LogKP.", error);
+      setNotice(error instanceof Error ? error.message : "Profil gagal disimpan.");
+      return;
+    }
+    setProfile(updatedProfile);
     setDialog(null);
-    setNotice("Profil KP berhasil diperbarui.");
+    setNotice(authUser ? "Profil KP tersimpan di cloud." : "Profil KP berhasil diperbarui.");
+  }
+
+  async function deleteEntry(entryId: string) {
+    try {
+      await getActiveRepository().deleteEntry(entryId);
+      setEntries((current) => current.filter((entry) => entry.id !== entryId));
+      setRevisions((current) => current.filter((revision) => revision.entryId !== entryId));
+      setNotice(authUser ? "Catatan dihapus dari akun cloud." : "Catatan dihapus.");
+    } catch (error) {
+      console.error("Gagal menghapus catatan LogKP.", error);
+      setNotice(error instanceof Error ? error.message : "Catatan gagal dihapus.");
+    }
+  }
+
+  async function submitAuth(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supabaseClient) {
+      setNotice("Supabase belum dikonfigurasi. Isi URL dan anon key untuk mengaktifkan login.");
+      return;
+    }
+    setAuthBusy(true);
+    const formData = new FormData(event.currentTarget);
+    const email = String(formData.get("email")).trim();
+    const password = String(formData.get("password"));
+    try {
+      if (authMode === "register") {
+        const { data, error } = await supabaseClient.auth.signUp({
+          email,
+          password,
+          options: { emailRedirectTo: window.location.origin },
+        });
+        if (error) throw error;
+        if (!data.session) {
+          setDialog(null);
+          setNotice("Pendaftaran diterima. Periksa email untuk konfirmasi akun.");
+          return;
+        }
+      } else {
+        const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+      }
+      setDialog(null);
+      setNotice("Login berhasil. Memuat data cloud...");
+    } catch (error) {
+      console.error("Autentikasi Supabase gagal.", error);
+      setNotice(error instanceof Error ? error.message : "Autentikasi gagal.");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function logout() {
+    if (!supabaseClient) return;
+    try {
+      const { error } = await supabaseClient.auth.signOut();
+      if (error) throw error;
+      setNotice("Logout berhasil. Data lokal dipulihkan.");
+    } catch (error) {
+      console.error("Gagal logout dari Supabase.", error);
+      setNotice(error instanceof Error ? `Logout gagal: ${error.message}` : "Logout gagal.");
+    }
+  }
+
+  async function uploadLocalDraft() {
+    if (!localDraft || !authUser || !supabaseClient || !isCloudSynced) return;
+    setDraftUploading(true);
+    const repository = new SupabaseRepository(supabaseClient, authUser.id);
+    try {
+      const cloudProfileBeforeUpload = await repository.getProfile();
+      const sortedEntries = [...localDraft.entries].sort((a, b) => a.date.localeCompare(b.date));
+      const firstDate = [...entries, ...sortedEntries].sort((a, b) => a.date.localeCompare(b.date))[0]?.date ?? "";
+      for (const entry of localDraft.entries) {
+        const weekNumber = getWeekNumber(entry.date, localDraft.profile.startDate, firstDate || entry.date);
+        await repository.upsertEntry(entry, weekNumber);
+      }
+      for (const revision of localDraft.revisions) {
+        await repository.upsertRevision(revision);
+      }
+      if (Object.values(localDraft.profile).some((value) => value.trim().length > 0)) {
+        await repository.upsertProfile({
+          name: localDraft.profile.name || cloudProfileBeforeUpload.name,
+          nim: localDraft.profile.nim || cloudProfileBeforeUpload.nim,
+          program: localDraft.profile.program || cloudProfileBeforeUpload.program,
+          company: localDraft.profile.company || cloudProfileBeforeUpload.company,
+          fieldSupervisor: localDraft.profile.fieldSupervisor || cloudProfileBeforeUpload.fieldSupervisor,
+          academicSupervisor: localDraft.profile.academicSupervisor || cloudProfileBeforeUpload.academicSupervisor,
+          startDate: localDraft.profile.startDate || cloudProfileBeforeUpload.startDate,
+          endDate: localDraft.profile.endDate || cloudProfileBeforeUpload.endDate,
+        });
+      }
+      if (JSON.stringify(localDraft.columns) !== JSON.stringify(initialColumns)) {
+        await repository.upsertColumns(localDraft.columns);
+      }
+      const [cloudEntries, cloudRevisions, cloudProfile, cloudColumns] = await Promise.all([
+        repository.getEntries(),
+        repository.getRevisions(),
+        repository.getProfile(),
+        repository.getColumns(),
+      ]);
+      setEntries(cloudEntries);
+      setRevisions(cloudRevisions);
+      setProfile(cloudProfile);
+      setColumns(cloudColumns);
+      setLocalDraft(null);
+      setNotice(`Draft lokal berhasil diunggah (${localDraft.entries.length} catatan).`);
+    } catch (error) {
+      console.error("Gagal mengunggah draft lokal ke Supabase.", error);
+      setNotice(error instanceof Error ? error.message : "Draft lokal gagal diunggah.");
+    } finally {
+      setDraftUploading(false);
+    }
   }
 
   function exportExcel() {
@@ -349,7 +633,7 @@ export default function Home() {
         <div className="workspace-label">WORKSPACE / 01</div>
         <button className="workspace-switch">
           <div className="workspace-avatar">{initials(profile.name)}</div>
-          <span className="workspace-copy"><strong>{profile.name || "Workspace KP"}</strong><small>Mode lokal</small></span>
+          <span className="workspace-copy"><strong>{profile.name || "Workspace KP"}</strong><small>{authUser?.email ?? "Guest / local"}</small></span>
           <ChevronDown size={15} className="muted" />
         </button>
         <div className="nav-section">
@@ -359,10 +643,10 @@ export default function Home() {
         </div>
         <div className="sidebar-bottom">
           <div className="sidebar-promo">
-            <div className="promo-topline"><span className="status-dot" /> SYS.READY</div>
+            <div className="promo-topline"><span className="status-dot" /> {syncLabel}</div>
             <strong>LOGBOOK<br />SYSTEM</strong>
-            <p>LOCAL STORAGE / ACTIVE SESSION</p>
-            <span>BUILD 01.26 · GUEST MODE</span>
+            <p>{authUser ? "SUPABASE / ACTIVE SESSION" : "LOCAL STORAGE / ACTIVE SESSION"}</p>
+            <span>BUILD 01.26 · {authUser ? "ACCOUNT MODE" : "GUEST MODE"}</span>
           </div>
           <button className="nav-link help-link"><CircleHelp size={17} /> Pusat bantuan</button>
           <button className="profile-link" onClick={() => setDialog("profile")}>
@@ -378,7 +662,10 @@ export default function Home() {
           <button className="icon-button menu-button" onClick={() => setMobileMenu(true)} aria-label="Buka menu"><Menu size={19} /></button>
           <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} /><strong>Dashboard</strong></div>
           <div className="topbar-actions">
-            <span className="local-indicator"><span className="status-dot" /> SYS.READY <span className="local-detail">/ LOCAL</span></span>
+            <span className="local-indicator" title={cloudError || undefined}><span className="status-dot" /> {syncLabel}</span>
+            {authUser
+              ? <button className="button button-secondary auth-action" onClick={() => void logout()}>Logout</button>
+              : <button className="button button-secondary auth-action" onClick={() => { setAuthMode("login"); setDialog("auth"); }}>Login</button>}
             <button className="theme-toggle icon-button" onClick={() => setDarkMode((current) => !current)} aria-label={darkMode ? "Aktifkan tema terang" : "Aktifkan tema gelap"} title={darkMode ? "Mode terang" : "Mode gelap"}>{darkMode ? <Sun size={16} /> : <Moon size={16} />}<span>{darkMode ? "LIGHT" : "DARK"}</span></button>
             <button className="top-avatar" onClick={() => setDialog("profile")} aria-label="Buka profil">{initials(profile.name)}</button>
           </div>
@@ -396,6 +683,17 @@ export default function Home() {
               <button className="button button-secondary" onClick={exportExcel} aria-label="Ekspor Excel" title="Ekspor Excel"><ArrowDownToLine size={16} /> <span>Ekspor</span></button>
             </div>
           </div>
+
+          {isCloudSynced && localDraft && <div className="local-draft-banner">
+            <div>
+              <span className="modal-eyebrow">// LOCAL_DRAFT · {localDraft.entries.length} CATATAN</span>
+              <strong>Draft lokal tersedia untuk akun ini.</strong>
+              <p>Unggah entri, revisi, profil, dan konfigurasi lokal yang tersimpan di perangkat.</p>
+            </div>
+            <button className="button button-primary" onClick={() => void uploadLocalDraft()} disabled={draftUploading}>
+              <ArrowDownToLine size={15} /> {draftUploading ? "Mengunggah..." : "Upload draft lokal"}
+            </button>
+          </div>}
 
           <div className="stats-grid">
             <article className="stat-card">
@@ -465,7 +763,7 @@ export default function Home() {
                         <div className="entry-actions">
                           {(revisionCounts[entry.id] ?? 0) > 0 && <button className="revision-badge" onClick={() => { setRevisionEntryId(entry.id); setDialog("revisions"); }} aria-label={`Buka riwayat revisi ${revisionCounts[entry.id]}`}><History size={12} /> REV: {revisionCounts[entry.id]}</button>}
                           <button className="button button-secondary row-edit-button" onClick={() => { setEditingEntry(entry); setDialog("edit"); }} aria-label={`Edit catatan tanggal ${formatDate(entry.date)}`}><Pencil size={12} /><span>EDIT</span></button>
-                          <button aria-label="Hapus catatan" className="icon-button delete-entry" onClick={() => { if (window.confirm("Hapus catatan ini?")) { setEntries((current) => current.filter((item) => item.id !== entry.id)); setRevisions((current) => current.filter((revision) => revision.entryId !== entry.id)); setNotice("Catatan dihapus."); } }}><Trash2 size={15} /></button>
+                          <button aria-label="Hapus catatan" className="icon-button delete-entry" onClick={() => { if (window.confirm("Hapus catatan ini?")) void deleteEntry(entry.id); }}><Trash2 size={15} /></button>
                         </div>
                       </td>
                     </tr>)}</tbody>
@@ -490,8 +788,8 @@ export default function Home() {
         <section className={`modal ${dialog === "template" ? "template-modal" : ""} ${dialog === "revisions" ? "revision-modal" : ""}`} role="dialog" aria-modal="true" aria-labelledby="modal-title">
           <div className="modal-header">
             <div>
-              <span className="modal-eyebrow">{dialog === "revisions" ? "// REVISION_LOG" : dialog === "entry" || dialog === "edit" ? "LOGBOOK HARIAN" : dialog === "profile" ? "KONTEKS KERJA PRAKTIK" : "PREFERENSI"}</span>
-              <h2 id="modal-title">{dialog === "entry" ? "Catatan baru" : dialog === "edit" ? "Edit catatan" : dialog === "profile" ? "Profil KP" : dialog === "template" ? "Pengaturan template" : "Riwayat perubahan"}</h2>
+              <span className="modal-eyebrow">{dialog === "revisions" ? "// REVISION_LOG" : dialog === "auth" ? "// ACCOUNT_ACCESS" : dialog === "entry" || dialog === "edit" ? "LOGBOOK HARIAN" : dialog === "profile" ? "KONTEKS KERJA PRAKTIK" : "PREFERENSI"}</span>
+              <h2 id="modal-title">{dialog === "entry" ? "Catatan baru" : dialog === "edit" ? "Edit catatan" : dialog === "profile" ? "Profil KP" : dialog === "template" ? "Pengaturan template" : dialog === "auth" ? (authMode === "login" ? "Login akun" : "Daftar akun") : "Riwayat perubahan"}</h2>
             </div>
             <button className="icon-button" onClick={() => setDialog(null)} aria-label="Tutup"><X size={19} /></button>
           </div>
@@ -511,6 +809,20 @@ export default function Home() {
             <div className="form-grid"><label className="form-label">Mulai KP<input name="startDate" type="date" defaultValue={profile.startDate} /></label><label className="form-label">Selesai KP<input name="endDate" type="date" defaultValue={profile.endDate} /></label></div>
             <div className="modal-actions"><button type="button" className="button button-secondary" onClick={() => setDialog(null)}>Batal</button><button className="button button-primary" type="submit"><Check size={16} /> Simpan profil</button></div>
           </form>}
+          {dialog === "auth" && <div className="auth-panel">
+            <p className="template-intro">{supabaseClient ? "Masuk untuk menyimpan logbook di cloud dan menyinkronkannya antar perangkat." : "Mode online belum aktif. Isi NEXT_PUBLIC_SUPABASE_URL dan NEXT_PUBLIC_SUPABASE_ANON_KEY di .env.local, lalu mulai ulang aplikasi."}</p>
+            <form onSubmit={submitAuth} className="modal-form">
+              <label className="form-label">Email<input name="email" type="email" autoComplete="email" required placeholder="nama@email.com" /></label>
+              <label className="form-label">Password<input name="password" type="password" autoComplete={authMode === "login" ? "current-password" : "new-password"} minLength={authMode === "register" ? 6 : undefined} required placeholder="Minimal 6 karakter" /></label>
+              <div className="modal-actions">
+                <button className="button button-secondary" type="button" onClick={() => setDialog(null)}>Batal</button>
+                <button className="button button-primary" type="submit" disabled={authBusy || !supabaseClient}>{authBusy ? "Memproses..." : authMode === "login" ? "Login" : "Daftar"}</button>
+              </div>
+            </form>
+            {supabaseClient && <button type="button" className="inline-link auth-mode-toggle" onClick={() => setAuthMode((mode) => mode === "login" ? "register" : "login")}>
+              {authMode === "login" ? "Belum punya akun? Daftar" : "Sudah punya akun? Login"}
+            </button>}
+          </div>}
           {dialog === "template" && <div className="template-settings">
             <p className="template-intro">Pilih kolom yang ingin ditampilkan pada tabel dan file Excel. Konfigurasi tersimpan di perangkat ini.</p>
             <div className="column-list">{columns.map((column, index) => <div className="column-setting" key={column.key}><label className="toggle"><input type="checkbox" checked={column.visible} onChange={(event) => updateColumn(index, { visible: event.target.checked })} /><span /></label><input aria-label={`Label ${column.key}`} value={column.label} onChange={(event) => updateColumn(index, { label: event.target.value })} /><span className="column-key">{column.key}</span></div>)}</div>

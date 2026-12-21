@@ -107,6 +107,12 @@ h1 { margin: 0; font: 700 27px/1.15 var(--display); letter-spacing: .035em; text
 .button-primary { border-color: #111111; background: var(--accent); color: #111111; clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px)); }
 .button-primary:hover { background: #111111; color: var(--accent); }
 .button-secondary:hover { background: #111111; color: #ffffff; }
+.local-draft-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 10px; margin-bottom: 10px; border: 1px solid var(--line); background: var(--surface); }
+.local-draft-banner > div { min-width: 0; }
+.local-draft-banner strong { display: block; margin-top: 3px; font: 600 10px var(--display); text-transform: uppercase; }
+.local-draft-banner p { margin: 3px 0 0; color: var(--ink-secondary); font-size: 9px; }
+.local-draft-banner .button { flex: 0 0 auto; }
+.auth-mode-toggle { margin-top: 8px; }
 .stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin-bottom: 17px; border: 1px solid var(--line); background: var(--surface); }
 .stat-card { position: relative; min-width: 0; min-height: 94px; padding: 9px 11px 8px; background: transparent; }
 .stat-card:not(:nth-child(4n)) { border-right: 1px solid var(--line); }
@@ -292,7 +298,7 @@ tbody tr:hover .delete-entry, .delete-entry:focus-visible { visibility: visible;
   .menu-button { display: inline-grid; margin-right: 7px; }
   .breadcrumb { flex: 1; }
   .topbar-actions { gap: 7px; }
-  .local-indicator { gap: 0; font-size: 0; }
+  .local-indicator { gap: 4px; font-size: 7px; }
   .local-detail { display: none; }
   .status-dot { width: 8px; height: 8px; }
   .content { padding: 20px 11px 14px; }
@@ -349,6 +355,7 @@ tbody tr:hover .delete-entry, .delete-entry:focus-visible { visibility: visible;
   .form-grid { gap: 6px; }
   .form-label input, .form-label textarea, .form-label select { font-size: 11px; }
   .toast { right: 8px; bottom: 68px; left: 8px; justify-content: center; }
+  .local-draft-banner { align-items: flex-start; flex-direction: column; gap: 8px; }
 }
 
 @media (max-width: 380px) {
@@ -364,7 +371,7 @@ tbody tr:hover .delete-entry, .delete-entry:focus-visible { visibility: visible;
   :root { color-scheme: light; --ink: #111; --ink-secondary: #333; --muted: #555; --line: #777; --line-soft: #aaa; --accent: #fff; }
   .dark-theme { --ink: #111; --accent: #fff; }
   body, .app-shell, .dark-theme { background: #fff !important; background-image: none !important; color: #111 !important; font-family: Arial, sans-serif; font-size: 10pt; }
-  .sidebar, .topbar, .page-heading, .stats-grid, .toolbar, .section-heading, .hazard-divider, .content-crosshair, .panel-code, .row-actions, .action-column, .row-edit-button, .revision-badge, .revision-modal, .table-footer, .page-footer, .modal-backdrop, .toast, .loading-cover { display: none !important; }
+  .sidebar, .topbar, .page-heading, .local-draft-banner, .stats-grid, .toolbar, .section-heading, .hazard-divider, .content-crosshair, .panel-code, .row-actions, .action-column, .row-edit-button, .revision-badge, .revision-modal, .table-footer, .page-footer, .modal-backdrop, .toast, .loading-cover { display: none !important; }
   .main-panel { width: 100%; }
   .content { max-width: none; padding: 0; }
   .logbook-section { padding: 0; border: 0; background: #fff !important; }
