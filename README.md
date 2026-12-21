@@ -30,7 +30,7 @@ npm install
 npm run dev
 ```
 
-Tanpa sesi login, LogKP berjalan dalam mode `LOCAL_ONLY` dan memakai `localStorage`. Data contoh ditampilkan jika belum ada data tersimpan. Jika URL/key Supabase belum diisi, aplikasi tetap dapat dipakai secara lokal.
+Tanpa sesi login, LogKP berjalan dalam mode `LOCAL_ONLY` dan memakai `localStorage`. Logbook mulai kosong sampai pengguna menambahkan catatan. Jika URL/key Supabase belum diisi, aplikasi tetap dapat dipakai secara lokal.
 
 Pemeriksaan TypeScript dan build produksi:
 

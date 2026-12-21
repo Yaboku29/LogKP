@@ -35,8 +35,6 @@ import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import { EditableEntryValues, EntryField, EntryRevision, initialColumns, initialProfile, LogColumn, LogEntry, Profile } from "@/lib/types";
 import type { User } from "@supabase/supabase-js";
 
-const entriesKey = "logkp.entries.v1";
-const revisionsKey = "logkp.revisions.v1";
 const logbookDataKey = "logkp.data.v1";
 const profileKey = "logkp.profile.v1";
 const columnsKey = "logkp.columns.v1";
@@ -50,37 +48,7 @@ const revisionFieldLabels: Record<EntryField, string> = {
   category: "Kategori",
 };
 
-const sampleEntries: LogEntry[] = [
-  {
-    id: "sample-1",
-    date: "2026-03-16",
-    activity: "Mempelajari alur autentikasi dan struktur API pada aplikasi internal.",
-    output: "Membuat catatan alur login dan diagram sederhana untuk bahan diskusi.",
-    obstacles: "",
-    category: "Riset",
-    createdAt: "2026-03-16T09:00:00.000Z",
-  },
-  {
-    id: "sample-2",
-    date: "2026-03-17",
-    activity: "Mengikuti weekly sync bersama tim engineering dan membahas prioritas sprint.",
-    output: "Memahami backlog sprint serta pembagian tugas untuk minggu ini.",
-    obstacles: "Belum familiar dengan beberapa istilah produk; mencatatnya untuk dipelajari.",
-    category: "Meeting",
-    createdAt: "2026-03-17T09:00:00.000Z",
-  },
-  {
-    id: "sample-3",
-    date: "2026-03-18",
-    activity: "Menyusun komponen ringkasan aktivitas pada halaman dashboard.",
-    output: "Komponen card responsif dengan data sementara berhasil dibuat.",
-    obstacles: "",
-    category: "Coding",
-    createdAt: "2026-03-18T09:00:00.000Z",
-  },
-];
-
-const localRepository = new LocalStorageRepository(sampleEntries);
+const localRepository = new LocalStorageRepository();
 
 const formatDate = (date: string, options?: Intl.DateTimeFormatOptions) =>
   new Intl.DateTimeFormat("id-ID", options ?? { day: "numeric", month: "short", year: "numeric" }).format(
@@ -144,25 +112,36 @@ export default function Home() {
   const syncLabel = isCloudSynced ? "CLOUD_SYNC" : authUser ? (cloudError ? "CLOUD_ERROR" : "SYNCING") : "LOCAL_ONLY";
 
   useEffect(() => {
+    let active = true;
     try {
-      const savedData = localStorage.getItem(logbookDataKey);
-      const parsedData = savedData ? JSON.parse(savedData) as { entries?: LogEntry[]; revisions?: EntryRevision[] } : null;
-      const savedEntries = localStorage.getItem(entriesKey);
-      const savedRevisions = localStorage.getItem(revisionsKey);
-      const savedProfile = localStorage.getItem(profileKey);
-      const savedColumns = localStorage.getItem(columnsKey);
       setDarkMode(localStorage.getItem("logkp.theme") === "dark");
-      setEntries(parsedData?.entries ?? (savedEntries ? JSON.parse(savedEntries) as LogEntry[] : sampleEntries));
-      setRevisions(parsedData?.revisions ?? (savedRevisions ? JSON.parse(savedRevisions) as EntryRevision[] : []));
-      setProfile(savedProfile ? { ...initialProfile, ...JSON.parse(savedProfile) as Profile } : initialProfile);
-      setColumns(savedColumns ? JSON.parse(savedColumns) as LogColumn[] : initialColumns);
     } catch (error) {
-      console.error("Gagal membaca data LogKP dari penyimpanan lokal.", error);
-      setEntries(sampleEntries);
-      setRevisions([]);
-    } finally {
-      setHydrated(true);
+      console.error("Gagal membaca tema LogKP dari penyimpanan lokal.", error);
     }
+
+    void Promise.all([
+      localRepository.getEntries(),
+      localRepository.getRevisions(),
+      localRepository.getProfile(),
+      localRepository.getColumns(),
+    ]).then(([localEntries, localRevisions, localProfile, localColumns]) => {
+      if (!active) return;
+      setEntries(localEntries);
+      setRevisions(localRevisions);
+      setProfile(localProfile);
+      setColumns(localColumns);
+    }).catch((error: unknown) => {
+      if (!active) return;
+      console.error("Gagal membaca data LogKP dari penyimpanan lokal.", error);
+      setEntries([]);
+      setRevisions([]);
+      setProfile(initialProfile);
+      setColumns(initialColumns);
+    }).finally(() => {
+      if (active) setHydrated(true);
+    });
+
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {

@@ -9,10 +9,9 @@ const profileKey = "logkp.profile.v1";
 const columnsKey = "logkp.columns.v1";
 
 type LocalBundle = { entries: LogEntry[]; revisions: EntryRevision[] };
+const demoEntryIds = new Set(["sample-1", "sample-2", "sample-3"]);
 
 export class LocalStorageRepository implements LogbookRepository {
-  constructor(private readonly sampleEntries: LogEntry[]) {}
-
   async getEntries() {
     return this.readBundle().entries;
   }
@@ -88,7 +87,7 @@ export class LocalStorageRepository implements LogbookRepository {
 
   async getDraftSnapshot(): Promise<LocalDraftSnapshot | null> {
     const bundle = this.readBundle();
-    const entries = bundle.entries.filter((entry) => !entry.id.startsWith("sample-"));
+    const entries = bundle.entries;
     const entryIds = new Set(entries.map((entry) => entry.id));
     const revisions = bundle.revisions.filter((revision) => entryIds.has(revision.entryId));
     const profile = await this.getProfile();
@@ -104,17 +103,23 @@ export class LocalStorageRepository implements LogbookRepository {
     const savedBundle = localStorage.getItem(logbookDataKey);
     if (savedBundle) {
       const parsed = JSON.parse(savedBundle) as Partial<LocalBundle>;
+      const entries = Array.isArray(parsed.entries) ? parsed.entries : this.readLegacyEntries();
       return {
-        entries: Array.isArray(parsed.entries) ? parsed.entries : this.readLegacyEntries(),
-        revisions: Array.isArray(parsed.revisions) ? parsed.revisions : this.readLegacyRevisions(),
+        entries: entries.filter((entry) => !demoEntryIds.has(entry.id)),
+        revisions: (Array.isArray(parsed.revisions) ? parsed.revisions : this.readLegacyRevisions())
+          .filter((revision) => !demoEntryIds.has(revision.entryId)),
       };
     }
-    return { entries: this.readLegacyEntries(), revisions: this.readLegacyRevisions() };
+    return {
+      entries: this.readLegacyEntries(),
+      revisions: this.readLegacyRevisions().filter((revision) => !demoEntryIds.has(revision.entryId)),
+    };
   }
 
   private readLegacyEntries() {
     const saved = localStorage.getItem(entriesKey);
-    return saved ? JSON.parse(saved) as LogEntry[] : this.sampleEntries;
+    const entries = saved ? JSON.parse(saved) as LogEntry[] : [];
+    return entries.filter((entry) => !demoEntryIds.has(entry.id));
   }
 
   private readLegacyRevisions() {
