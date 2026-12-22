@@ -1,4 +1,54 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="18" fill="#6858dc"/>
-  <path d="M17 18.5c5.8-2.2 11.1-1.6 15 1.1v27c-4-2.7-9.2-3.3-15-1.1v-27Zm30 0c-5.8-2.2-11.1-1.6-15 1.1v27c4-2.7 9.2-3.3 15-1.1v-27Z" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  
+  <rect width="512" height="512" rx="96" fill="#181A1D" />
+
+  
+  <polygon points="116,44 176,44 196,60 316,60 336,44 396,44 468,116 468,176 452,196 452,316 468,336 468,396 396,468 336,468 316,452 196,452 176,468 116,468 44,396 44,336 60,316 60,196 44,176 44,116" fill="none" stroke="#F5A623" stroke-width="6" stroke-linejoin="miter" />
+
+  
+  <polygon points="84,84 102,84 84,102" fill="#F5A623" />
+  <polygon points="428,84 410,84 428,102" fill="#F5A623" />
+  <polygon points="84,428 102,428 84,410" fill="#F5A623" />
+  <polygon points="428,428 410,428 428,410" fill="#F5A623" />
+
+  
+  <path d="M118 152 L144 152 L144 358 L236 358 L256 376 L276 358 L368 358 L368 152 L394 152 L394 374 L282 374 L268 388 L244 388 L230 374 L118 374 Z" fill="#F5A623" />
+
+  
+  <path d="M144 136 C192 128 232 138 256 158 C280 138 320 128 368 136 L368 348 C320 340 280 350 256 370 C232 350 192 340 144 348 Z" fill="#181A1D" stroke="#F4F5F6" stroke-width="10" stroke-linejoin="miter" />
+
+  
+  <line x1="256" y1="158" x2="256" y2="370" stroke="#F4F5F6" stroke-width="6" />
+
+  
+  <path d="M168 164 L196 164 L196 172" fill="none" stroke="#F5A623" stroke-width="4" />
+  <path d="M344 164 L316 164 L316 172" fill="none" stroke="#F5A623" stroke-width="4" />
+
+  
+  <line x1="256" y1="224" x2="256" y2="244" stroke="#F5A623" stroke-width="4" />
+  <line x1="256" y1="264" x2="256" y2="284" stroke="#F5A623" stroke-width="4" />
+  <line x1="226" y1="254" x2="246" y2="254" stroke="#F5A623" stroke-width="4" />
+  <line x1="266" y1="254" x2="286" y2="254" stroke="#F5A623" stroke-width="4" />
+
+  
+  <polyline points="196,244 186,254 196,264" fill="none" stroke="#F5A623" stroke-width="4" />
+  <polyline points="212,244 202,254 212,264" fill="none" stroke="#F4F5F6" stroke-width="4" />
+
+  
+  <polyline points="164,196 164,228 172,236 172,272 164,280 164,316" fill="none" stroke="#9AA0A6" stroke-width="3" />
+  <polyline points="348,196 348,228 340,236 340,272 348,280 348,316" fill="none" stroke="#9AA0A6" stroke-width="3" />
+
+  
+  <g fill="#F5A623">
+    <polygon points="308,382 318,382 308,396 298,396" />
+    <polygon points="326,382 336,382 326,396 316,396" />
+    <polygon points="344,382 354,382 344,396 334,396" />
+    <polygon points="362,382 372,382 362,396 352,396" />
+  </g>
+
+  
+  <text x="342" y="328" text-anchor="end" fill="#F4F5F6" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="18" font-weight="700" letter-spacing="1">01</text>
+  <rect x="166" y="182" width="12" height="12" fill="#F4F5F6" />
+  <line x1="186" y1="186" x2="216" y2="186" stroke="#9AA0A6" stroke-width="4" />
+  <line x1="186" y1="194" x2="206" y2="194" stroke="#9AA0A6" stroke-width="4" />
 </svg>
